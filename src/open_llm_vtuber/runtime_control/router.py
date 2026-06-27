@@ -20,6 +20,7 @@ from .errors import (
     ControlBridgeConfigError,
     InvalidPresetError,
 )
+from .operation_coordinator import RuntimeOperationCoordinator
 from .preset_catalog import RuntimePresetCatalog
 from .settings import ControlBridgeRuntimeSettings
 from .switch_service import RuntimeConfigSwitchService
@@ -39,6 +40,7 @@ def init_runtime_control_router(
     preset_catalog: RuntimePresetCatalog,
     switch_service: RuntimeConfigSwitchService,
     busy_checker: Callable[[str], bool],
+    operation_coordinator: RuntimeOperationCoordinator,
 ) -> APIRouter:
     """runtime control bridge HTTP endpoint들을 생성한다."""
     router = APIRouter(prefix="/api/control/runtime")
@@ -69,15 +71,17 @@ def init_runtime_control_router(
         """현재 target session에 preset을 적용하고 UI 갱신 메시지를 전송한다."""
         _require_control_access(request, settings_provider())
         target = _resolve_single_target(target_registry.snapshot())
-        if _is_target_busy(target, busy_checker):
-            _raise_control_error(status.HTTP_409_CONFLICT, CONTROL_SESSION_BUSY)
-
         try:
             safe_preset_name = preset_catalog.validate_preset_name(request_body.preset)
         except InvalidPresetError as exc:
             raise _http_error(status.HTTP_400_BAD_REQUEST, INVALID_PRESET) from exc
 
-        if not target_registry.begin_apply(target):
+        reserved = await operation_coordinator.reserve_apply(
+            client_uid=target.client_uid,
+            is_busy=lambda: busy_checker(target.client_uid),
+            mark_apply=lambda: target_registry.begin_apply(target),
+        )
+        if not reserved:
             _raise_control_error(status.HTTP_409_CONFLICT, CONTROL_SESSION_BUSY)
 
         try:
@@ -105,6 +109,7 @@ def init_runtime_control_router(
             ) from exc
         finally:
             target_registry.finish_apply(target)
+            await operation_coordinator.finish_apply(target.client_uid)
 
     return router
 
@@ -219,4 +224,3 @@ def _http_error(
         detail={"code": code},
         headers=headers,
     )
-

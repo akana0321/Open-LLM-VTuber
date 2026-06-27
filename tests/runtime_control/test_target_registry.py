@@ -32,12 +32,13 @@ def test_register_duplicate_generation_is_idempotent():
 def test_handshake_ticket_validation():
     registry = RuntimeControlTargetRegistry()
 
-    ticket = registry.issue_handshake_ticket()
+    ticket = registry.issue_handshake_ticket(ui_origin="http://127.0.0.1:12393")
 
     assert (
         registry.is_valid_handshake_ticket(
             session_id=ticket.session_id,
             registration_token=ticket.registration_token,
+            websocket_origin="http://127.0.0.1:12393",
         )
         is True
     )
@@ -45,6 +46,23 @@ def test_handshake_ticket_validation():
         registry.is_valid_handshake_ticket(
             session_id=ticket.session_id,
             registration_token="wrong",
+            websocket_origin="http://127.0.0.1:12393",
+        )
+        is False
+    )
+    assert (
+        registry.is_valid_handshake_ticket(
+            session_id=ticket.session_id,
+            registration_token=ticket.registration_token,
+            websocket_origin="http://localhost:12393",
+        )
+        is False
+    )
+    assert (
+        registry.is_valid_handshake_ticket(
+            session_id=ticket.session_id,
+            registration_token=ticket.registration_token,
+            websocket_origin=None,
         )
         is False
     )

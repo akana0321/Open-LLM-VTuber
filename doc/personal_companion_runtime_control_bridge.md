@@ -29,7 +29,8 @@ $env:CONTROL_BRIDGE_TOKEN='<local-control-token>'
 - `control_bridge.enabled=true`일 때 실제 `system_config.host`는 `localhost`, `127.0.0.1`, `::1` 중 하나여야 한다.
 - 이 bridge는 기존 Uvicorn 앱에 mount되므로 별도 listener를 만들지 않는다.
 - `0.0.0.0` 같은 non-loopback host는 fail closed 된다.
-- CORS는 `allowed_origin`과 정확히 일치하는 origin만 허용한다.
+- HTTP control API CORS는 `allowed_origin`과 정확히 일치하는 Control Center origin만 허용한다.
+- `allowed_origin`은 VTuber UI WebSocket registration origin으로 사용하지 않는다.
 - token, raw config, preset 내부 API key는 status/API 응답이나 로그에 남기지 않는다.
 
 ## UI session 등록
@@ -37,7 +38,9 @@ $env:CONTROL_BRIDGE_TOKEN='<local-control-token>'
 현재 checked-out frontend는 WebSocket metadata만으로 실제 backend-served VTuber UI session을 신뢰성 있게 구분할 수 없다. 그래서 `control_bridge.enabled=true`일 때 backend가 제공하는 root web UI `index.html`에 최소 handshake script를 주입한다.
 
 handshake는 기존 `/client-ws` WebSocket context에서만 수행되며, 별도 WebSocket client나 polling channel을 만들지 않는다.
-backend는 HTML 응답마다 registration nonce를 발급하고, WebSocket 등록 메시지에서 이 nonce를 검증한다. 이 값은 control API token이 아니며 preset 적용 권한을 부여하지 않는다.
+backend는 HTML 응답마다 registration nonce를 발급하고, 해당 `index.html` 요청의 실제 backend-served UI origin과 함께 저장한다. WebSocket 등록 메시지는 nonce와 WebSocket `Origin`이 모두 일치할 때만 target으로 등록된다.
+
+injected root `index.html` 응답은 wildcard CORS를 상속하지 않는다. 이 HTML은 same-origin 문서로 제공되며, 다른 origin에서 fetch로 ticket을 읽을 수 있게 만들지 않는다.
 
 지원 범위:
 

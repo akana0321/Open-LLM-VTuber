@@ -11,6 +11,7 @@ from starlette.responses import Response
 from .settings import ControlBridgeRuntimeSettings
 
 CONTROL_PATH_PREFIX = "/api/control/runtime"
+FRONTEND_INDEX_PATHS = {"/", "/index.html"}
 CORS_HEADERS = (
     "access-control-allow-origin",
     "access-control-allow-methods",
@@ -31,6 +32,10 @@ class ControlBridgeCorsMiddleware(BaseHTTPMiddleware):
         self._settings_provider = settings_provider
 
     async def dispatch(self, request: Request, call_next):
+        if self._is_runtime_control_frontend_index(request):
+            response = await call_next(request)
+            return self._remove_cors_headers(response)
+
         if not request.url.path.startswith(CONTROL_PATH_PREFIX):
             return await call_next(request)
 
@@ -49,9 +54,7 @@ class ControlBridgeCorsMiddleware(BaseHTTPMiddleware):
         request: Request,
         response: Response,
     ) -> Response:
-        for header_name in CORS_HEADERS:
-            if header_name in response.headers:
-                del response.headers[header_name]
+        self._remove_cors_headers(response)
 
         settings = self._settings_provider()
         origin = request.headers.get("origin")
@@ -63,3 +66,13 @@ class ControlBridgeCorsMiddleware(BaseHTTPMiddleware):
             )
             response.headers["Vary"] = "Origin"
         return response
+
+    def _remove_cors_headers(self, response: Response) -> Response:
+        for header_name in CORS_HEADERS:
+            if header_name in response.headers:
+                del response.headers[header_name]
+        return response
+
+    def _is_runtime_control_frontend_index(self, request: Request) -> bool:
+        settings = self._settings_provider()
+        return settings.enabled and request.url.path in FRONTEND_INDEX_PATHS

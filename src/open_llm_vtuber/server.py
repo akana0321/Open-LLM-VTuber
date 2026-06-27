@@ -21,6 +21,7 @@ from .config_manager.utils import Config
 from .runtime_control.errors import ControlBridgeConfigError
 from .runtime_control.frontend_injection import inject_runtime_control_handshake
 from .runtime_control.middleware import ControlBridgeCorsMiddleware
+from .runtime_control.operation_coordinator import RuntimeOperationCoordinator
 from .runtime_control.preset_catalog import RuntimePresetCatalog
 from .runtime_control.router import init_runtime_control_router
 from .runtime_control.settings import ControlBridgeRuntimeSettings
@@ -92,7 +93,11 @@ class RuntimeControlFrontendFiles(CORSStaticFiles):
             return await super().get_response(path, scope)
 
         html = index_path.read_text(encoding="utf-8")
-        ticket = self._target_registry.issue_handshake_ticket()
+        ui_origin = _origin_from_scope(scope)
+        if not ui_origin:
+            return await super().get_response(path, scope)
+
+        ticket = self._target_registry.issue_handshake_ticket(ui_origin=ui_origin)
         injected = inject_runtime_control_handshake(
             html,
             session_id=ticket.session_id,
@@ -102,7 +107,6 @@ class RuntimeControlFrontendFiles(CORSStaticFiles):
             return await super().get_response(path, scope)
 
         response = Response(injected, media_type="text/html")
-        self._add_cors_headers(response)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -140,11 +144,13 @@ class WebSocketServer:
         )  # Use provided context or initialize a new empty one waiting to be loaded
         # It will be populated during the initialize method call
         self.runtime_control_registry = RuntimeControlTargetRegistry()
+        self.runtime_operation_coordinator = RuntimeOperationCoordinator()
         self.config_switch_service = RuntimeConfigSwitchService()
         self.ws_handler = WebSocketHandler(
             default_context_cache=self.default_context_cache,
             runtime_control_registry=self.runtime_control_registry,
             config_switch_service=self.config_switch_service,
+            runtime_operation_coordinator=self.runtime_operation_coordinator,
         )
         system_config = config.system_config
 
@@ -180,6 +186,7 @@ class WebSocketServer:
                 preset_catalog=RuntimePresetCatalog(system_config.config_alts_dir),
                 switch_service=self.config_switch_service,
                 busy_checker=self.ws_handler.is_client_busy,
+                operation_coordinator=self.runtime_operation_coordinator,
             )
         )
 
@@ -256,3 +263,16 @@ def _is_frontend_index_path(path: str) -> bool:
     """root frontend의 index.html 응답에만 handshake injection을 제한한다."""
     normalized = path.strip("/")
     return normalized in {"", ".", "index.html"}
+
+
+def _origin_from_scope(scope) -> str | None:
+    """backend-served 문서의 실제 origin을 ticket에 묶기 위해 요청 host를 정규화한다."""
+    headers = {
+        key.decode("latin-1").lower(): value.decode("latin-1")
+        for key, value in scope.get("headers", [])
+    }
+    host = headers.get("host")
+    if not host:
+        return None
+    scheme = scope.get("scheme") or "http"
+    return f"{scheme}://{host}"

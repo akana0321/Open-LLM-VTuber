@@ -27,6 +27,7 @@ from .conversations.conversation_handler import (
     handle_group_interrupt,
     handle_individual_interrupt,
 )
+from .runtime_control.operation_coordinator import RuntimeOperationCoordinator
 from .runtime_control.switch_service import RuntimeConfigSwitchService
 from .runtime_control.target_registry import RuntimeControlTargetRegistry
 
@@ -68,6 +69,7 @@ class WebSocketHandler:
         default_context_cache: ServiceContext,
         runtime_control_registry: RuntimeControlTargetRegistry | None = None,
         config_switch_service: RuntimeConfigSwitchService | None = None,
+        runtime_operation_coordinator: RuntimeOperationCoordinator | None = None,
     ):
         """기본 context와 runtime control 협력 객체를 사용해 WebSocket handler를 초기화한다."""
         self.client_connections: Dict[str, WebSocket] = {}
@@ -78,6 +80,9 @@ class WebSocketHandler:
         self.received_data_buffers: Dict[str, np.ndarray] = {}
         self.runtime_control_registry = runtime_control_registry
         self.config_switch_service = config_switch_service or RuntimeConfigSwitchService()
+        self.runtime_operation_coordinator = (
+            runtime_operation_coordinator or RuntimeOperationCoordinator()
+        )
 
         # Message handlers mapping
         self._message_handlers = self._init_message_handlers()
@@ -291,6 +296,7 @@ class WebSocketHandler:
         """Handle client disconnection"""
         if self.runtime_control_registry:
             self.runtime_control_registry.unregister(client_uid)
+        await self.runtime_operation_coordinator.cleanup_client(client_uid)
 
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
@@ -332,6 +338,7 @@ class WebSocketHandler:
         """Clean up failed connection data"""
         if self.runtime_control_registry:
             self.runtime_control_registry.unregister(client_uid)
+        await self.runtime_operation_coordinator.cleanup_client(client_uid)
 
         self.client_connections.pop(client_uid, None)
         self.client_contexts.pop(client_uid, None)
@@ -530,19 +537,36 @@ class WebSocketHandler:
         self, websocket: WebSocket, client_uid: str, data: WSMessage
     ) -> None:
         """Handle triggers that start a conversation"""
-        await handle_conversation_trigger(
-            msg_type=data.get("type", ""),
-            data=data,
-            client_uid=client_uid,
-            context=self.client_contexts[client_uid],
-            websocket=websocket,
-            client_contexts=self.client_contexts,
-            client_connections=self.client_connections,
-            chat_group_manager=self.chat_group_manager,
-            received_data_buffers=self.received_data_buffers,
-            current_conversation_tasks=self.current_conversation_tasks,
-            broadcast_to_group=self.broadcast_to_group,
+        reserved = await self.runtime_operation_coordinator.reserve_chat_start(
+            client_uid
         )
+        if not reserved:
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "type": "error",
+                        "message": "Runtime preset switch in progress",
+                    }
+                )
+            )
+            return
+
+        try:
+            await handle_conversation_trigger(
+                msg_type=data.get("type", ""),
+                data=data,
+                client_uid=client_uid,
+                context=self.client_contexts[client_uid],
+                websocket=websocket,
+                client_contexts=self.client_contexts,
+                client_connections=self.client_connections,
+                chat_group_manager=self.chat_group_manager,
+                received_data_buffers=self.received_data_buffers,
+                current_conversation_tasks=self.current_conversation_tasks,
+                broadcast_to_group=self.broadcast_to_group,
+            )
+        finally:
+            await self.runtime_operation_coordinator.finish_chat_start(client_uid)
 
     async def _handle_fetch_configs(
         self, websocket: WebSocket, client_uid: str, data: WSMessage
@@ -588,6 +612,7 @@ class WebSocketHandler:
         if not self.runtime_control_registry.is_valid_handshake_ticket(
             session_id=session_id,
             registration_token=registration_token,
+            websocket_origin=_websocket_origin(websocket),
         ):
             return
 
@@ -602,6 +627,9 @@ class WebSocketHandler:
 
     def is_client_busy(self, client_uid: str) -> bool:
         """대화 task가 살아 있는 동안 preset apply를 막기 위한 busy 상태를 계산한다."""
+        if self.runtime_operation_coordinator.is_apply_reserved(client_uid):
+            return True
+
         task = self.current_conversation_tasks.get(client_uid)
         if task and not task.done():
             return True
@@ -675,3 +703,11 @@ class WebSocketHandler:
             await websocket.send_json({"type": "heartbeat-ack"})
         except Exception as e:
             logger.error(f"Error sending heartbeat acknowledgment: {e}")
+
+
+def _websocket_origin(websocket: WebSocket) -> str | None:
+    """등록 ticket이 발급된 UI origin과 WebSocket Origin을 정확히 비교하기 위해 추출한다."""
+    headers = getattr(websocket, "headers", None)
+    if headers is None:
+        return None
+    return headers.get("origin")

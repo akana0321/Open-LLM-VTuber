@@ -29,6 +29,7 @@ class RuntimeControlHandshakeTicket:
 
     session_id: str
     registration_token: str
+    ui_origin: str
 
 
 class RuntimeControlTargetRegistry:
@@ -36,22 +37,24 @@ class RuntimeControlTargetRegistry:
 
     def __init__(self, handshake_ttl_seconds: float = 3600.0) -> None:
         self._targets_by_client_uid: dict[str, RuntimeControlTarget] = {}
-        self._handshake_tokens_by_session_id: dict[str, tuple[str, float]] = {}
+        self._handshake_tokens_by_session_id: dict[str, tuple[str, str, float]] = {}
         self._handshake_ttl_seconds = handshake_ttl_seconds
         self._lock = RLock()
 
-    def issue_handshake_ticket(self) -> RuntimeControlHandshakeTicket:
+    def issue_handshake_ticket(self, *, ui_origin: str) -> RuntimeControlHandshakeTicket:
         """backend-served HTML 응답마다 target 등록용 opaque ticket을 발급한다."""
         session_id = secrets.token_urlsafe(18)
         registration_token = secrets.token_urlsafe(24)
         with self._lock:
             self._handshake_tokens_by_session_id[session_id] = (
                 registration_token,
+                ui_origin,
                 time.time(),
             )
         return RuntimeControlHandshakeTicket(
             session_id=session_id,
             registration_token=registration_token,
+            ui_origin=ui_origin,
         )
 
     def is_valid_handshake_ticket(
@@ -59,15 +62,20 @@ class RuntimeControlTargetRegistry:
         *,
         session_id: str,
         registration_token: str,
+        websocket_origin: str | None,
     ) -> bool:
         """임의 WebSocket client가 target을 자칭하지 못하도록 server-issued ticket을 검증한다."""
+        if not websocket_origin:
+            return False
         with self._lock:
             self._prune_expired_handshake_tickets()
             ticket = self._handshake_tokens_by_session_id.get(session_id)
             if not ticket:
                 return False
-            expected_token, _issued_at = ticket
-            return secrets.compare_digest(expected_token, registration_token)
+            expected_token, expected_origin, _issued_at = ticket
+            return secrets.compare_digest(
+                expected_token, registration_token
+            ) and secrets.compare_digest(expected_origin, websocket_origin)
 
     def register(
         self,
@@ -163,7 +171,7 @@ class RuntimeControlTargetRegistry:
 
     def _prune_expired_handshake_tickets(self) -> None:
         now = time.time()
-        for session_id, (_token, issued_at) in list(
+        for session_id, (_token, _origin, issued_at) in list(
             self._handshake_tokens_by_session_id.items()
         ):
             if now - issued_at > self._handshake_ttl_seconds:
