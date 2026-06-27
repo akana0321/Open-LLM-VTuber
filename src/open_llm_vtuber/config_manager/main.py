@@ -5,6 +5,7 @@ from typing import Dict, ClassVar
 from .system import SystemConfig
 from .character import CharacterConfig
 from .live import LiveConfig
+from .control_bridge import ControlBridgeConfig
 from .i18n import I18nMixin, Description
 
 
@@ -16,6 +17,10 @@ class Config(I18nMixin, BaseModel):
     system_config: SystemConfig = Field(default=None, alias="system_config")
     character_config: CharacterConfig = Field(..., alias="character_config")
     live_config: LiveConfig = Field(default=LiveConfig(), alias="live_config")
+    control_bridge: ControlBridgeConfig = Field(
+        default_factory=ControlBridgeConfig,
+        alias="control_bridge",
+    )
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
         "system_config": Description(
@@ -26,5 +31,9 @@ class Config(I18nMixin, BaseModel):
         ),
         "live_config": Description(
             en="Live streaming platform integration settings", zh="直播平台集成设置"
+        ),
+        "control_bridge": Description(
+            en="Local runtime control bridge settings",
+            zh="本地运行时控制桥设置",
         ),
     }

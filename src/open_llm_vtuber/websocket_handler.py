@@ -27,6 +27,8 @@ from .conversations.conversation_handler import (
     handle_group_interrupt,
     handle_individual_interrupt,
 )
+from .runtime_control.switch_service import RuntimeConfigSwitchService
+from .runtime_control.target_registry import RuntimeControlTargetRegistry
 
 
 class MessageType(Enum):
@@ -40,7 +42,7 @@ class MessageType(Enum):
         "delete-history",
     ]
     CONVERSATION = ["mic-audio-end", "text-input", "ai-speak-signal"]
-    CONFIG = ["fetch-configs", "switch-config"]
+    CONFIG = ["fetch-configs", "switch-config", "register-runtime-control-target"]
     CONTROL = ["interrupt-signal", "audio-play-start"]
     DATA = ["mic-audio-data"]
 
@@ -61,14 +63,21 @@ class WSMessage(TypedDict, total=False):
 class WebSocketHandler:
     """Handles WebSocket connections and message routing"""
 
-    def __init__(self, default_context_cache: ServiceContext):
-        """Initialize the WebSocket handler with default context"""
+    def __init__(
+        self,
+        default_context_cache: ServiceContext,
+        runtime_control_registry: RuntimeControlTargetRegistry | None = None,
+        config_switch_service: RuntimeConfigSwitchService | None = None,
+    ):
+        """기본 context와 runtime control 협력 객체를 사용해 WebSocket handler를 초기화한다."""
         self.client_connections: Dict[str, WebSocket] = {}
         self.client_contexts: Dict[str, ServiceContext] = {}
         self.chat_group_manager = ChatGroupManager()
         self.current_conversation_tasks: Dict[str, Optional[asyncio.Task]] = {}
         self.default_context_cache = default_context_cache
         self.received_data_buffers: Dict[str, np.ndarray] = {}
+        self.runtime_control_registry = runtime_control_registry
+        self.config_switch_service = config_switch_service or RuntimeConfigSwitchService()
 
         # Message handlers mapping
         self._message_handlers = self._init_message_handlers()
@@ -91,6 +100,7 @@ class WebSocketHandler:
             "ai-speak-signal": self._handle_conversation_trigger,
             "fetch-configs": self._handle_fetch_configs,
             "switch-config": self._handle_config_switch,
+            "register-runtime-control-target": self._handle_runtime_control_target_registration,
             "fetch-backgrounds": self._handle_fetch_backgrounds,
             "audio-play-start": self._handle_audio_play_start,
             "request-init-config": self._handle_init_config_request,
@@ -279,6 +289,9 @@ class WebSocketHandler:
 
     async def handle_disconnect(self, client_uid: str) -> None:
         """Handle client disconnection"""
+        if self.runtime_control_registry:
+            self.runtime_control_registry.unregister(client_uid)
+
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
             await handle_group_interrupt(
@@ -317,6 +330,9 @@ class WebSocketHandler:
 
     async def _cleanup_failed_connection(self, client_uid: str) -> None:
         """Clean up failed connection data"""
+        if self.runtime_control_registry:
+            self.runtime_control_registry.unregister(client_uid)
+
         self.client_connections.pop(client_uid, None)
         self.client_contexts.pop(client_uid, None)
         self.received_data_buffers.pop(client_uid, None)
@@ -545,7 +561,56 @@ class WebSocketHandler:
         config_file_name = data.get("file")
         if config_file_name:
             context = self.client_contexts[client_uid]
-            await context.handle_config_switch(websocket, config_file_name)
+            await self.config_switch_service.apply(
+                context=context,
+                websocket=websocket,
+                preset_name=config_file_name,
+                notify_errors=True,
+            )
+            if self.runtime_control_registry:
+                self.runtime_control_registry.set_active_preset_for_client(
+                    client_uid,
+                    config_file_name,
+                )
+
+    async def _handle_runtime_control_target_registration(
+        self, websocket: WebSocket, client_uid: str, data: dict
+    ) -> None:
+        """명시 handshake를 보낸 backend-served UI session만 control target으로 등록한다."""
+        if not self.runtime_control_registry:
+            return
+
+        session_id = str(data.get("control_session_id") or "").strip()
+        generation = str(data.get("generation") or "").strip()
+        registration_token = str(data.get("registration_token") or "").strip()
+        if not session_id or not generation or not registration_token:
+            return
+        if not self.runtime_control_registry.is_valid_handshake_ticket(
+            session_id=session_id,
+            registration_token=registration_token,
+        ):
+            return
+
+        # IP/User-Agent/연결 순서 같은 추정값은 신뢰하지 않고, backend-served UI에 주입한 ticket만 사용한다.
+        self.runtime_control_registry.register(
+            client_uid=client_uid,
+            websocket=websocket,
+            context=self.client_contexts[client_uid],
+            session_id=session_id,
+            generation=generation,
+        )
+
+    def is_client_busy(self, client_uid: str) -> bool:
+        """대화 task가 살아 있는 동안 preset apply를 막기 위한 busy 상태를 계산한다."""
+        task = self.current_conversation_tasks.get(client_uid)
+        if task and not task.done():
+            return True
+
+        group = self.chat_group_manager.get_client_group(client_uid)
+        if group:
+            group_task = self.current_conversation_tasks.get(group.group_id)
+            return bool(group_task and not group_task.done())
+        return False
 
     async def _handle_fetch_backgrounds(
         self, websocket: WebSocket, client_uid: str, data: WSMessage

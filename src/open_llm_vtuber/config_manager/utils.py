@@ -54,23 +54,22 @@ def read_yaml(config_path: str) -> Dict[str, Any]:
 
 def validate_config(config_data: dict) -> Config:
     """
-    Validate configuration data against the Config model.
+    설정 데이터를 Config 모델로 검증한다.
 
     Args:
-        config_data: Configuration data to validate.
+        config_data: 검증할 설정 데이터.
 
     Returns:
-        Validated Config object.
+        검증된 Config 객체.
 
     Raises:
-        ValidationError: If the configuration fails validation.
+        ValidationError: 설정 검증에 실패한 경우.
     """
     try:
         return Config(**config_data)
     except ValidationError as e:
         logger.critical(f"Error validating configuration: {e}")
-        logger.error("Configuration data:")
-        logger.error(config_data)
+        logger.error("Configuration data omitted to avoid leaking credentials.")
         raise e
 
 

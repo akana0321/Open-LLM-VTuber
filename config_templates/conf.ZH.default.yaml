@@ -28,6 +28,10 @@ system_config:
     # tool_guidance_prompt: 'tool_guidance_prompt' 
 
 # 默认角色的配置
+control_bridge:
+  enabled: false
+  allowed_origin: 'http://127.0.0.1:5173'
+
 character_config:
   conf_name: 'mao_pro' # 角色配置文件的名称
   conf_uid: 'mao_pro_001' # 角色配置的唯一标识符
